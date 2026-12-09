@@ -24,7 +24,7 @@ MEDIA = {
     ".flac": "audio/flac", ".m4a": "audio/mp4", ".mp4": "video/mp4", ".mov": "video/quicktime",
     ".webm": "video/webm",
 }
-TERMINAL = {"succeeded", "failed", "review"}
+TERMINAL = {"succeeded", "failed"}
 
 
 class ApiError(RuntimeError):
@@ -133,16 +133,29 @@ class Veylgrain:
     def generation(self, job: str, *, timeout: float = 60) -> dict:
         return self._json("/v1/generations/" + resource(job, "gen_"), private=True, timeout=timeout)
 
-    def wait(self, job: str, timeout: float = 120, interval: float = 3) -> dict:
+    def wait(self, job: str, timeout: float = 960, interval: float = 3) -> dict:
+        """Return the latest status if the local wait ends before the task finishes."""
         if not all(math.isfinite(n) and n > 0 for n in (timeout, interval)):
             raise ValueError("Set positive polling timeout and interval in seconds.")
         deadline = time.monotonic() + timeout
+        result = None
         while time.monotonic() < deadline:
-            result = self.generation(job, timeout=max(0.001, min(60, deadline - time.monotonic())))
-            if result["status"] in TERMINAL:
-                return result
-            time.sleep(max(0, min(interval, deadline - time.monotonic())))
-        raise TimeoutError("Polling timed out. Resume generation " + job + ".")
+            delay = interval
+            try:
+                result = self.generation(job, timeout=max(0.001, min(60, deadline - time.monotonic())))
+                if result["status"] in TERMINAL:
+                    return result
+            except ApiError as exc:
+                if exc.status not in {429, 500, 502, 503, 504, 524}:
+                    raise
+                if exc.retry_after and exc.retry_after.isdecimal():
+                    delay = max(interval, int(exc.retry_after))
+            except TimeoutError:
+                pass
+            time.sleep(max(0, min(delay, deadline - time.monotonic())))
+        if result is not None:
+            return result
+        raise TimeoutError("Polling ended before a status arrived. Resume generation " + job + ".")
 
     def upload(self, source: str | Path) -> dict:
         path = Path(source).resolve(strict=True)
@@ -222,7 +235,8 @@ def main() -> int:
     resume = commands.add_parser("resume", help="Read or wait for an existing task")
     resume.add_argument("job")
     for command in (resume, run):
-        command.add_argument("--wait", type=int, default=0, metavar="SECONDS", help="Poll up to this many seconds")
+        command.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                             help="Poll up to this many seconds and return the latest task status")
     commands.add_parser("upload", help="Upload one selected reference file").add_argument("source", type=Path)
     download = commands.add_parser("download", help="Save an owned result to a new file")
     download.add_argument("asset")
@@ -255,11 +269,15 @@ def main() -> int:
                                parameters=params, operation=args.operation)
         if args.wait and result["status"] not in TERMINAL:
             print("Generation " + result["id"], file=sys.stderr, flush=True)
-            result = client.wait(result["id"], args.wait)
+            try:
+                result = client.wait(result["id"], args.wait)
+            except TimeoutError:
+                # The accepted submission still gives the caller a resumable task ID.
+                pass
     else:
         result = client.wait(args.job, args.wait) if args.wait else client.generation(args.job)
     print(json.dumps(result, ensure_ascii=True))
-    return 2 if result.get("status") in {"failed", "review"} else 0
+    return 2 if result.get("status") == "failed" else 0
 
 
 if __name__ == "__main__":

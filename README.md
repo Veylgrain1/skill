@@ -35,6 +35,8 @@ In PowerShell, set the origin with `$env:VEYLGRAIN_URL = 'https://veylgrain.com'
 | `resume JOB_ID --wait 120` | Poll an existing task without a new reservation. |
 | `download ASSET_ID FILE` | Save a finished result to a new file in an existing directory. |
 
+`--wait` controls how long the CLI polls. A `queued` or `processing` response means the server is still working. Run `resume` with the same job ID until it returns `succeeded` or `failed`. The task’s `deadline_at` includes queueing, safety checks and delivery. From acceptance, images have 10 minutes and videos, including video tools, have 15 minutes. Failed and timed-out tasks automatically return reserved credits.
+
 Run `python scripts/veylgrain.py COMMAND --help` for flags. For agent use, approve the task settings and budget before submission.
 
 [Hosted and local MCP](https://github.com/Veylgrain1/mcp) · [REST API and JS/TS SDK](https://github.com/Veylgrain1/api) · [Support](https://veylgrain.com/support)
